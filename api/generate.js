@@ -6,7 +6,6 @@
 //   KV_REST_API_URL   = from Upstash dashboard
 //   KV_REST_API_TOKEN = from Upstash dashboard
 //
-// NOTE: TOOLKIT_PASSWORD env var is no longer used. Remove it from Vercel.
 //
 // ARCHITECTURE — source-aware pipeline:
 //
