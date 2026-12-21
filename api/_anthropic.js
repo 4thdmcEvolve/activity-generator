@@ -55,7 +55,9 @@ export async function callAnthropic({ model, maxTokens, prompt, useWebSearch }) 
 export function mathPassed(passA, passB) {
   if (!passA.ok || !passB.ok) return false;
   const results = passB.text.match(/result\W*(confirmed|incorrect)/gi) || [];
-  return results.length > 0 && !results.some((r) => /incorrect/i.test(r));
+  const passed = results.length > 0 && !results.some((r) => /incorrect/i.test(r));
+  if (!passed) console.warn('Math check disagreed:', passB.text.split('\n').filter((l) => /result/i.test(l)).join(' | ').slice(0, 800));
+  return passed;
 }
 
 // Keep only the FACTUAL or COMPUTATIONAL lines of a claim list.
@@ -66,7 +68,7 @@ export function claimsOf(kind, list) {
 // The fact checker sometimes thinks out loud before its report. Keep the report.
 export function factReport(text) {
   const at = text.lastIndexOf('SUMMARY:');
-  return (at >= 0 ? text.slice(at) : text).replace(/\*\*/g, '').trim();
+  return (at >= 0 ? text.slice(at) : text).replace(/^\s*-{3,}\s*$/gm, '').replace(/\*/g, '').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 // Remove markdown and the writer's closing remarks about its own work.

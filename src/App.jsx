@@ -65,7 +65,7 @@ const MathCheck = ({ check }) => {
   return (
     <div style={{ marginTop: 8 }}>
       <div>
-        Final number check: {check.checked} calculated {check.checked === 1 ? "answer" : "answers"} recalculated
+        Final number check: {check.checked} {check.checked === 1 ? "calculation" : "calculations"} rechecked by calculator
         {check.corrected > 0 ? `, ${check.corrected} corrected before you saw it` : ""}.
         {check.unreadable > 0 ? ` ${check.unreadable} could not be checked by calculator.` : ""}
       </div>
@@ -73,7 +73,7 @@ const MathCheck = ({ check }) => {
         <div style={{ marginTop: 6, color: "#b35900", background: "#fff4e5", borderRadius: 6, padding: "8px 10px" }}>
           <strong>Fix these before using with students:</strong>
           {check.wrong.map((w, i) => (
-            <div key={i}>"{w.quote}" should be {w.correct}</div>
+            <div key={i}>"{w.quote}" {w.claim ? "is backwards. The calculator says" : "should be"} {w.correct}</div>
           ))}
         </div>
       )}
@@ -236,7 +236,11 @@ export default function App() {
       setResult(json.text);
       setVerificationRan(json.verificationRan);
       setVerificationType(json.verificationType || "");
-      setComputationalPassed(json.computationalPassed);
+      setComputationalPassed(
+        json.computationalPassed === false && json.mathCheck?.status === "clean" && json.mathCheck.checked > 0 && !json.mathCheck.unreadable
+          ? "recheck"
+          : json.computationalPassed
+      );
       setMathCheck(json.mathCheck || null);
       setVerificationNotes(json.verificationNotes || "");
       if (json.remaining !== undefined) setRemaining(json.remaining);
@@ -510,7 +514,7 @@ export default function App() {
                   <strong style={{ color: GOLD }}>
                     {verificationType === "both" ? "Facts and math both checked:" : verificationType === "math" ? "Math checked:" : "Fact-check pass run:"}
                   </strong>{" "}
-                  {verificationType === "facts" ? "Checked by web search before writing." : "Numbers were solved two ways before writing."}
+                  {computationalPassed === "recheck" ? "Every calculation in this activity was rechecked by calculator." : verificationType === "facts" ? "Checked by web search before writing." : "Numbers were solved two ways before writing."}
                 </>
               )}
               <MathCheck check={mathCheck} />

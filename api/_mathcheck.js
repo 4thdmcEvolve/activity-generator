@@ -49,6 +49,15 @@ const decimals = (s) => (String(s).split('.')[1] || '').replace(/\D/g, '').lengt
 const toNumber = (s) => Number(String(s).replace(/[^\d.eE-]/g, ''));
 
 export function compare(item) {
+  if (item.left !== undefined) {
+    const [a, b] = [calc(item.left), calc(item.right)];
+    const same = Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b));
+    const real = same ? '=' : a > b ? '>' : '<';
+    if (!['>', '<', '='].includes(item.op)) throw new Error('bad comparison');
+    const show = (v) => v.toLocaleString('en-US', { maximumFractionDigits: 2 });
+    const words = { '>': 'more than', '<': 'less than', '=': 'the same as' };
+    return { ok: real === item.op, correct: `${show(a)} is ${words[real]} ${show(b)}` };
+  }
   const stated = toNumber(item.stated);
   if (!Number.isFinite(stated) || String(item.stated).trim() === '') throw new Error('no stated number');
   const value = calc(item.expr);
@@ -80,7 +89,11 @@ Skip numbers that are simply given (prices, rates, dates, times, point values, s
 Return ONLY a JSON array. Each item:
 {"quote": "short exact snippet of the material containing the stated number", "stated": "the number exactly as printed, digits only", "expr": "arithmetic that should produce it", "estimate": false}
 
-Rules for expr:
+Also check every claim about which of two calculated results is larger, better, faster or higher, even when the material never prints the results. For example, "Option A ends with more than Option B". Each one is:
+{"quote": "exact sentence making the claim", "left": "expr for the first result", "op": ">" or "<" or "=", "right": "expr for the second result"}
+Use the direction the material claims, even if you think it is wrong. Include it only when the material gives all the numbers needed.
+
+Rules for expr, left and right:
 - Work it out from the original numbers in that problem. Never copy a rounded intermediate value or the stated answer.
 - Use only numbers, + - * / ^ ( ) and sqrt, abs, ln, log10, exp, sin, cos, tan (radians), pi. No variables, commas, units, or percent signs.
 - If a percent is stated, make expr give the percent number, for example 100*(3/8).
@@ -99,7 +112,15 @@ ${text}`,
     try {
       const r = compare(item);
       checked++;
-      if (!r.ok) wrong.push({ quote: String(item.quote), stated: String(item.stated), correct: r.correct, expr: String(item.expr) });
+      if (!r.ok) {
+        const claim = item.left !== undefined;
+        wrong.push({
+          quote: String(item.quote),
+          claim,
+          correct: r.correct,
+          expr: claim ? `${item.left} compared with ${item.right}` : String(item.expr),
+        });
+      }
     } catch { unreadable++; }
   }
   return { checked, unreadable, wrong };
@@ -109,13 +130,13 @@ async function correct(text, wrong) {
   const result = await callAnthropic({
     model: CHECK_MODEL,
     maxTokens: 4000,
-    prompt: `A calculator found wrong numbers in the classroom material below. Correct them.
+    prompt: `A calculator found wrong numbers or wrong comparisons in the classroom material below. Correct them.
 
-WRONG NUMBERS:
-${wrong.map((w, n) => `${n + 1}. "${w.quote}" says ${w.stated}. Calculator result for ${w.expr} is ${w.correct}.`).join('\n')}
+ERRORS:
+${wrong.map((w, n) => `${n + 1}. "${w.quote}" is wrong. Calculator result for ${w.expr}: ${w.correct}.`).join('\n')}
 
 First make sure each calculation matches the problem as written. If it does not, leave that number alone.
-Also correct anything that depends on a changed number, such as a difference, a comparison, or a sentence that explains it.
+Also correct anything that depends on a changed number, such as a difference, a comparison, or a sentence that explains it. If a comparison is backwards, rewrite the sentence and any conclusion drawn from it.
 
 Return ONLY a JSON array of edits: [{"find": "exact text copied from the material", "replace": "corrected text"}]
 Each "find" must appear exactly once in the material, so include enough surrounding words. Change nothing else.
@@ -137,7 +158,7 @@ ${text}`,
 // startedAt keeps the whole request inside the 300 second limit.
 export async function checkNumbers(text, startedAt) {
   if (!/\d\s*[=×÷*/^≈]|[=≈]\s*\$?\d|\$\s?\d|\d\s?%/.test(text)) return { text, mathCheck: null };
-  const clean = (list) => list.map(({ quote, stated, correct: c }) => ({ quote, stated, correct: c }));
+  const clean = (list) => list.map(({ quote, claim, correct: c }) => ({ quote, claim, correct: c }));
   let first;
   try {
     first = await audit(text);
