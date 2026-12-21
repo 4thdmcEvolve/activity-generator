@@ -79,7 +79,8 @@ export function cleanOutput(text) {
     .replace(/\*\*|`/g, '')
     .replace(/^#{1,6}\s*/gm, '')
     .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    .trim()
+    .replace(/^TITLE:?\s*\n+/, '');
 }
 
 // Short version of the checks for the teacher: flagged facts, then problems and answers.

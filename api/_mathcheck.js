@@ -92,6 +92,7 @@ Return ONLY a JSON array. Each item:
 Also check every claim about which of two calculated results is larger, better, faster or higher, even when the material never prints the results. For example, "Option A ends with more than Option B". Each one is:
 {"quote": "exact sentence making the claim", "left": "expr for the first result", "op": ">" or "<" or "=", "right": "expr for the second result"}
 Use the direction the material claims, even if you think it is wrong. Include it only when the material gives all the numbers needed.
+A question is not a claim. Skip "Which is better, A or B?" and anything else that asks students to decide.
 
 Rules for expr, left and right:
 - Work it out from the original numbers in that problem. Never copy a rounded intermediate value or the stated answer.
@@ -109,6 +110,8 @@ ${text}`,
   let checked = 0;
   let unreadable = 0;
   for (const item of readJson(result.text)) {
+    // A question such as "Which is better, A or B?" makes no claim, so it cannot be wrong.
+    if (item.left !== undefined && /\?|\bwhich\b/i.test(String(item.quote))) continue;
     try {
       const r = compare(item);
       checked++;

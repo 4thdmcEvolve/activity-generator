@@ -275,7 +275,7 @@ export default function App() {
       : "This can take up to 3 minutes for content-heavy lessons — it's running multiple accuracy checks behind the scenes. No need to refresh or click again."
     : isFromLPG
     ? "Verification skipped — this content is already confirmed from the Lesson Plan Generator. Generation will be faster."
-    : "Generation includes built-in fact and math verification, so it may take 60-120 seconds depending on lesson complexity.";
+    : "Generation includes built-in fact and math verification, so it may take 1 to 3 minutes depending on lesson complexity.";
 
   if (!unlocked) {
     return (
