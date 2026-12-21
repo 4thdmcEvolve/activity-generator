@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 
 const NAVY = "#1B3A6B";
 const GOLD = "#C9A84C";
@@ -57,6 +57,13 @@ const renderResult = (text) =>
     return <div key={i} style={{ fontSize: 14, color: "#444", lineHeight: 1.7, margin: "3px 0" }}>{t}</div>;
   });
 
+const CheckNotes = ({ notes }) => notes ? (
+  <details style={{ marginTop: 8 }}>
+    <summary style={{ cursor: "pointer", fontWeight: 700 }}>See what was checked and anything flagged</summary>
+    <div style={{ whiteSpace: "pre-wrap", marginTop: 8, maxHeight: 260, overflowY: "auto" }}>{notes}</div>
+  </details>
+) : null;
+
 export default function App() {
   const [subject, setSubject] = useState("");
   const [grade, setGrade] = useState("");
@@ -84,6 +91,20 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(false);
   const [authError, setAuthError] = useState("");
 
+  // Returning subscribers skip the code screen, so load their remaining count.
+  useEffect(() => {
+    const saved = localStorage.getItem("toolkit_password");
+    if (!unlocked || !saved) return;
+    fetch("/api/auth", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: saved }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d) { setRemaining(d.remaining); setLimit(d.limit); } })
+      .catch(() => {});
+  }, []);
+
   const tryUnlock = async () => {
     if (!pwInput.trim() || authChecking) return;
     setAuthChecking(true);
@@ -101,8 +122,10 @@ export default function App() {
         setRemaining(data.remaining);
         setLimit(data.limit);
         setUnlocked(true);
+      } else if (r.status === 401) {
+        setAuthError("That access code did not match. Check it and try again.");
       } else {
-        setAuthError("Incorrect access code. Try again.");
+        setAuthError("We could not check your code right now. Try again in a minute.");
       }
     } catch (err) {
       setAuthError("Connection error. Try again.");
@@ -466,9 +489,10 @@ export default function App() {
                   <strong style={{ color: GOLD }}>
                     {verificationType === "both" ? "Facts and math both verified:" : verificationType === "math" ? "Math independently verified (two methods):" : "Fact-check pass run:"}
                   </strong>{" "}
-                  {verificationType === "math" || verificationType === "both" ? "All numeric examples confirmed correct using two independent methods." : verificationNotes}
+                  {verificationType === "facts" ? "Checked by web search before writing." : "Numbers were solved two ways and compared with the finished activity."}
                 </>
               )}
+              {verificationType !== "trusted-source" && verificationRan && <CheckNotes notes={verificationNotes} />}
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>

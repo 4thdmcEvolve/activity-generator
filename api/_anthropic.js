@@ -1,0 +1,59 @@
+// Anthropic API helper
+// © 2026 4THDMC | EVOLVE LLC. All Rights Reserved.
+//
+// Same file in Lesson Plan, Activity and Assignment Generator.
+// To change models without a code edit, set CHECK_MODEL or WRITE_MODEL in Vercel.
+
+export const CHECK_MODEL = process.env.CHECK_MODEL || 'claude-sonnet-4-6';
+export const WRITE_MODEL = process.env.WRITE_MODEL || 'claude-haiku-4-5-20251001';
+
+export const CHECK_FAILED = 'The accuracy check could not finish, so nothing was created and this did not count against your monthly total. Please try again in a minute.';
+export const WRITE_FAILED = 'This one did not finish writing, so it did not count against your monthly total. Please try again.';
+
+// ok is true only for a complete, non-empty answer. A cut-off answer is not ok.
+export async function callAnthropic({ model, maxTokens, prompt, useWebSearch }) {
+  const body = { model, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] };
+  if (useWebSearch) {
+    body.tools = [{ type: 'web_search_20250305', name: 'web_search', max_uses: 8 }];
+  }
+  for (let attempt = 0; ; attempt++) {
+    let status = 0;
+    let data = null;
+    try {
+      const response = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': process.env.ANTHROPIC_API_KEY,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify(body),
+      });
+      status = response.status;
+      data = await response.json();
+    } catch (err) {
+      data = { error: { type: 'network', message: err.message } };
+    }
+    if (data?.error) {
+      const retryable = status === 0 || status === 429 || status >= 500;
+      if (retryable && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 2000));
+        continue;
+      }
+      console.error('Anthropic call failed:', model, status, data.error.type, data.error.message);
+      return { ok: false, text: '' };
+    }
+    const text = (data?.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+    const complete = data?.stop_reason === 'end_turn' || data?.stop_reason === 'stop_sequence';
+    if (!complete) console.error('Anthropic answer incomplete:', model, data?.stop_reason);
+    return { ok: complete && text.trim().length > 0, text };
+  }
+}
+
+// Math passes only when both answers are complete, at least one problem is
+// marked CONFIRMED, and none is marked INCORRECT.
+export function mathPassed(passA, passB) {
+  if (!passA.ok || !passB.ok) return false;
+  const results = passB.text.match(/result\W*(confirmed|incorrect)/gi) || [];
+  return results.length > 0 && !results.some((r) => /incorrect/i.test(r));
+}

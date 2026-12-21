@@ -19,34 +19,8 @@
 //   3. GENERATE: builds final activity using only pre-verified content.
 //   4. CROSS-CHECK: mechanical numeric comparison against verified answers.
 
-import { Redis } from '@upstash/redis';
-
-async function callAnthropic({ model, maxTokens, prompt, useWebSearch }) {
-  const body = {
-    model,
-    max_tokens: maxTokens,
-    messages: [{ role: "user", content: prompt }],
-  };
-  if (useWebSearch) {
-    body.tools = [{ type: "web_search_20250305", name: "web_search" }];
-  }
-  const response = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": process.env.ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify(body),
-  });
-  const data = await response.json();
-  if (data.error) return { ok: false, text: "", raw: data };
-  const text = (data.content || [])
-    .filter((b) => b.type === "text")
-    .map((b) => b.text)
-    .join("");
-  return { ok: true, text, raw: data };
-}
+import { loadSubscriber, limitMessage, countGeneration } from './_subscriber.js';
+import { callAnthropic, mathPassed, CHECK_MODEL, WRITE_MODEL, CHECK_FAILED, WRITE_FAILED } from './_anthropic.js';
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -65,54 +39,15 @@ export default async function handler(req, res) {
   } = req.body || {};
 
   // ── SUBSCRIBER VALIDATION VIA REDIS ───────────────────────────────────
-  if (!toolkitPassword) {
-    return res.status(401).json({ error: { message: "Access code required.", code: "AUTH_REQUIRED" } });
+  const sub = await loadSubscriber(toolkitPassword, 'ag');
+  if (sub.error) {
+    return res.status(sub.error.status).json({ error: { message: sub.error.message, code: sub.error.code } });
   }
-
-  const redisUrl = process.env.KV_REST_API_URL;
-  const redisToken = process.env.KV_REST_API_TOKEN;
-
-  if (!redisUrl || !redisToken) {
-    return res.status(500).json({ error: { message: "Server configuration error." } });
+  if (sub.remaining <= 0) {
+    return res.status(429).json({ error: { message: limitMessage(sub), code: 'LIMIT_REACHED' } });
   }
-
   if (!process.env.ANTHROPIC_API_KEY) {
-    return res.status(500).json({ error: { message: "Server configuration error: ANTHROPIC_API_KEY not set." } });
-  }
-
-  const redis = new Redis({ url: redisUrl, token: redisToken });
-  const key = 'subscriber:' + toolkitPassword.trim().toLowerCase();
-
-  let record;
-  try {
-    const raw = await redis.get(key);
-    if (raw === null || raw === undefined) {
-      return res.status(401).json({ error: { message: "Invalid or expired access code.", code: "AUTH_REQUIRED" } });
-    }
-    if (typeof raw === 'string') {
-      try { record = JSON.parse(raw); } catch (e) { record = null; }
-    } else {
-      record = raw;
-    }
-    if (!record || typeof record.limit === 'undefined') {
-      return res.status(500).json({ error: { message: "Account data error. Contact brandon@4thdmc.com." } });
-    }
-    const now = Date.now();
-    if (now > record.resetAt) {
-      record.used = 0;
-      record.resetAt = now + 30 * 24 * 60 * 60 * 1000;
-      await redis.set(key, JSON.stringify(record));
-    }
-    if (record.used >= record.limit) {
-      return res.status(429).json({
-        error: {
-          message: `You've used all ${record.limit} generations for this month. Your limit resets on ${new Date(record.resetAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric' })}.`,
-          code: "LIMIT_REACHED",
-        }
-      });
-    }
-  } catch (err) {
-    return res.status(500).json({ error: { message: "Server error during validation. Please try again." } });
+    return res.status(500).json({ error: { message: 'Server configuration error. Contact brandon@4thdmc.com.' } });
   }
 
   if (!topic || !topic.trim()) {
@@ -162,17 +97,14 @@ OUTPUT FORMAT — exactly these sections:
 ${outputFormat}`;
 
       const genResult = await callAnthropic({
-        model: "claude-haiku-4-5-20251001",
-        maxTokens: 1800,
+        model: WRITE_MODEL,
+        maxTokens: 4000,
         prompt: genPrompt,
       });
 
-      if (!genResult.ok || !genResult.text) {
-        return res.status(500).json({ error: { message: "Generation failed. Please try again." } });
-      }
+      if (!genResult.ok) return res.status(502).json({ error: { message: WRITE_FAILED } });
 
-      try { record.used += 1; await redis.set(key, JSON.stringify(record)); }
-      catch (err) { console.error("Failed to decrement usage:", err); }
+      const remaining = await countGeneration(sub);
 
       return res.status(200).json({
         text: genResult.text,
@@ -181,8 +113,8 @@ ${outputFormat}`;
         computationalPassed: null,
         crossCheckFlag: null,
         verificationNotes: "Content sourced from the Lesson Plan Generator — verification was already completed when this lesson was originally generated.",
-        remaining: record.limit - record.used,
-        limit: record.limit,
+        remaining,
+        limit: sub.limit,
       });
     }
 
@@ -206,12 +138,13 @@ COMPUTATIONAL: [claim]
 or just: NOTHING TO VERIFY`;
 
     const classifyResult = await callAnthropic({
-      model: "claude-sonnet-4-6",
-      maxTokens: 600,
+      model: CHECK_MODEL,
+      maxTokens: 1000,
       prompt: classifyPrompt,
     });
 
-    const classification = classifyResult.ok ? classifyResult.text : "NOTHING TO VERIFY";
+    if (!classifyResult.ok) return res.status(502).json({ error: { message: CHECK_FAILED } });
+    const classification = classifyResult.text;
     const hasFactual = /FACTUAL:/i.test(classification);
     const hasComputational = /COMPUTATIONAL:/i.test(classification);
 
@@ -239,12 +172,13 @@ FLAGGED CLAIMS:
 - [claim]: [INCORRECT or NUANCE] — [brief explanation and correction if needed]`;
 
       const factResult = await callAnthropic({
-        model: "claude-sonnet-4-6",
-        maxTokens: 800,
+        model: CHECK_MODEL,
+        maxTokens: 2500,
         prompt: factCheckPrompt,
         useWebSearch: true,
       });
-      factualNotes = factResult.ok ? factResult.text : "Fact verification could not be completed.";
+      if (!factResult.ok) return res.status(502).json({ error: { message: CHECK_FAILED } });
+      factualNotes = factResult.text;
     }
 
     if (hasComputational) {
@@ -265,8 +199,8 @@ Worked solution: [full steps]
 Answer: [the final numeric/algebraic answer — this line is REQUIRED and must always contain the actual answer value, never left blank or cut short]`;
 
       const passA = await callAnthropic({
-        model: "claude-sonnet-4-6",
-        maxTokens: 1600,
+        model: CHECK_MODEL,
+        maxTokens: 4000,
         prompt: solvePrompt,
       });
 
@@ -286,13 +220,13 @@ Verification work: [show it]
 Result: CONFIRMED or INCORRECT (if incorrect, state the correct answer)`;
 
       const passB = await callAnthropic({
-        model: "claude-sonnet-4-6",
-        maxTokens: 1600,
+        model: CHECK_MODEL,
+        maxTokens: 4000,
         prompt: verifyPrompt,
       });
 
       const passBText = passB.ok ? passB.text : "";
-      computationalPassed = !/INCORRECT/i.test(passBText) && passA.ok && passB.ok;
+      computationalPassed = mathPassed(passA, passB);
       computationalNotes = computationalPassed
         ? `${passAText}\n\n--- Independently re-verified using a different method: ---\n${passBText}`
         : `Verification found a discrepancy and could not confirm all problems independently. Original work:\n${passAText}\n\nVerification attempt:\n${passBText}`;
@@ -340,17 +274,12 @@ OUTPUT FORMAT — exactly these sections:
 ${outputFormat}`;
 
     const genResult = await callAnthropic({
-      model: "claude-haiku-4-5-20251001",
-      maxTokens: 1800,
+      model: WRITE_MODEL,
+      maxTokens: 4000,
       prompt: genPrompt,
     });
 
-    if (!genResult.ok) {
-      return res.status(500).json({ error: { message: genResult.raw?.error?.message || "Generation failed." } });
-    }
-    if (!genResult.text) {
-      return res.status(500).json({ error: { message: "Nothing was generated. Please try again." } });
-    }
+    if (!genResult.ok) return res.status(502).json({ error: { message: WRITE_FAILED } });
 
     let crossCheckFlag = null;
     if (hasComputational && computationalPassed) {
@@ -369,18 +298,19 @@ If everything matches correctly: just write "ALL NUMBERS MATCH VERIFIED ANSWERS.
 If there is a mismatch: write "MISMATCH FOUND:" followed by exactly what doesn't match and what the correct verified number should be.`;
 
       const crossCheck = await callAnthropic({
-        model: "claude-sonnet-4-6",
-        maxTokens: 500,
+        model: CHECK_MODEL,
+        maxTokens: 1000,
         prompt: crossCheckPrompt,
       });
 
-      if (crossCheck.ok && /MISMATCH FOUND/i.test(crossCheck.text)) {
+      if (!crossCheck.ok) {
+        crossCheckFlag = "The final number check did not finish.";
+      } else if (/MISMATCH FOUND/i.test(crossCheck.text)) {
         crossCheckFlag = crossCheck.text;
       }
     }
 
-    try { record.used += 1; await redis.set(key, JSON.stringify(record)); }
-    catch (err) { console.error("Failed to decrement usage:", err); }
+    const remaining = await countGeneration(sub);
 
     const verificationType = hasFactual && hasComputational ? "both"
       : hasFactual ? "facts"
@@ -394,8 +324,8 @@ If there is a mismatch: write "MISMATCH FOUND:" followed by exactly what doesn't
       computationalPassed: hasComputational ? computationalPassed : null,
       crossCheckFlag,
       verificationNotes: verificationBlock,
-      remaining: record.limit - record.used,
-      limit: record.limit,
+      remaining,
+      limit: sub.limit,
     });
 
   } catch (error) {
