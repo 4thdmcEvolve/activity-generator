@@ -17,10 +17,11 @@
 //   1. CLASSIFY: reads pasted lesson content, tags claims as FACTUAL or COMPUTATIONAL.
 //   2. VERIFY: factual -> web search. Computational -> TWO method-diverse passes.
 //   3. GENERATE: builds final activity using only pre-verified content.
-//   4. CROSS-CHECK: mechanical numeric comparison against verified answers.
+//   4. NUMBER CHECK: every calculated number in the finished text is recalculated in code.
 
 import { loadSubscriber, limitMessage, countGeneration } from './_subscriber.js';
-import { callAnthropic, mathPassed, CHECK_MODEL, WRITE_MODEL, CHECK_FAILED, WRITE_FAILED } from './_anthropic.js';
+import { callAnthropic, mathPassed, CHECK_MODEL, WRITE_MODEL, CHECK_FAILED, WRITE_FAILED, claimsOf, factReport, cleanOutput, teacherNotes } from './_anthropic.js';
+import { checkNumbers } from './_mathcheck.js';
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -39,6 +40,7 @@ export default async function handler(req, res) {
   } = req.body || {};
 
   // ── SUBSCRIBER VALIDATION VIA REDIS ───────────────────────────────────
+  const startedAt = Date.now();
   const sub = await loadSubscriber(toolkitPassword, 'ag');
   if (sub.error) {
     return res.status(sub.error.status).json({ error: { message: sub.error.message, code: sub.error.code } });
@@ -104,14 +106,15 @@ ${outputFormat}`;
 
       if (!genResult.ok) return res.status(502).json({ error: { message: WRITE_FAILED } });
 
+      const { text, mathCheck } = await checkNumbers(cleanOutput(genResult.text), startedAt);
       const remaining = await countGeneration(sub);
 
       return res.status(200).json({
-        text: genResult.text,
+        text,
         verificationRan: false,
         verificationType: "trusted-source",
         computationalPassed: null,
-        crossCheckFlag: null,
+        mathCheck,
         verificationNotes: "Content sourced from the Lesson Plan Generator — verification was already completed when this lesson was originally generated.",
         remaining,
         limit: sub.limit,
@@ -149,16 +152,18 @@ or just: NOTHING TO VERIFY`;
     const hasComputational = /COMPUTATIONAL:/i.test(classification);
 
     let factualNotes = "";
+    let passAText = "";
     let computationalNotes = "";
     let computationalPassed = true;
 
-    if (hasFactual) {
+    let factsFailed = false;
+    const checkFacts = async () => {
       const factCheckPrompt = `The following claims were identified in a lesson and need verification via web search.
 
 Check EVERY claim, but report concisely: do NOT explain or describe claims that are simply confirmed accurate. Only give detail on claims that are INCORRECT or that need an important NUANCE a teacher should know before presenting it to students.
 
 CLAIMS TO VERIFY:
-${classification}
+${claimsOf('FACTUAL', classification)}
 
 LESSON CONTEXT (for reference):
 ${lessonOrFields}
@@ -177,17 +182,17 @@ FLAGGED CLAIMS:
         prompt: factCheckPrompt,
         useWebSearch: true,
       });
-      if (!factResult.ok) return res.status(502).json({ error: { message: CHECK_FAILED } });
-      factualNotes = factResult.text;
-    }
+      if (!factResult.ok) { factsFailed = true; return; }
+      factualNotes = factReport(factResult.text);
+    };
 
-    if (hasComputational) {
-      const solvePrompt = `Solve the computational content in this lesson, showing full step-by-step work for each.
+    const checkMath = async () => {
+      const solvePrompt = `Solve the computational content in this lesson, with brief working for each.
 
 CRITICAL: Do not work from a vague restatement of the topic. Go back to the LESSON CONTEXT below and find every SPECIFIC numeric scenario actually written in it. Solve each one using its EXACT original numbers.
 
 COMPUTATIONAL CLAIMS IDENTIFIED:
-${classification}
+${claimsOf('COMPUTATIONAL', classification)}
 
 LESSON CONTEXT (the authoritative source for exact numbers):
 ${lessonOrFields}
@@ -195,7 +200,7 @@ ${lessonOrFields}
 For each individual numeric scenario, output EXACTLY these four lines, in this order, with no line ever left blank:
 Problem: [restate it with its EXACT original numbers from the lesson]
 Method used: [name the method]
-Worked solution: [full steps]
+Worked solution: [key steps only, two lines at most]
 Answer: [the final numeric/algebraic answer — this line is REQUIRED and must always contain the actual answer value, never left blank or cut short]`;
 
       const passA = await callAnthropic({
@@ -204,7 +209,7 @@ Answer: [the final numeric/algebraic answer — this line is REQUIRED and must a
         prompt: solvePrompt,
       });
 
-      const passAText = passA.ok ? passA.text : "";
+      passAText = passA.ok ? passA.text : "";
 
       const verifyPrompt = `Below are solved problems with their answers. Independently verify each answer using a DIFFERENT method than was likely used to solve it originally.
 
@@ -216,7 +221,7 @@ ${passAText}
 For each problem, output:
 Problem: [restate it]
 Verification method used: [different from original method]
-Verification work: [show it]
+Verification work: [key steps only, two lines at most]
 Result: CONFIRMED or INCORRECT (if incorrect, state the correct answer)`;
 
       const passB = await callAnthropic({
@@ -230,7 +235,11 @@ Result: CONFIRMED or INCORRECT (if incorrect, state the correct answer)`;
       computationalNotes = computationalPassed
         ? `${passAText}\n\n--- Independently re-verified using a different method: ---\n${passBText}`
         : `Verification found a discrepancy and could not confirm all problems independently. Original work:\n${passAText}\n\nVerification attempt:\n${passBText}`;
-    }
+    };
+
+    // Both checks run at the same time to shorten the wait.
+    await Promise.all([hasFactual && checkFacts(), hasComputational && checkMath()]);
+    if (factsFailed) return res.status(502).json({ error: { message: CHECK_FAILED } });
 
     let verificationBlock = "No specific claims requiring verification were detected in this content.";
     let usageRule = "Ground this specifically in the lesson content provided.";
@@ -281,35 +290,7 @@ ${outputFormat}`;
 
     if (!genResult.ok) return res.status(502).json({ error: { message: WRITE_FAILED } });
 
-    let crossCheckFlag = null;
-    if (hasComputational && computationalPassed) {
-      const crossCheckPrompt = `Below is a VERIFIED set of correct numeric answers, and a GENERATED activity that was supposed to use only those exact verified numbers.
-
-Compare every dollar amount, percentage, and numeric result in the GENERATED ACTIVITY against the VERIFIED ANSWERS. Check for mismatches, wrong scenario assignments, or internal inconsistencies.
-
-VERIFIED ANSWERS:
-${computationalNotes}
-
-GENERATED ACTIVITY:
-${genResult.text}
-
-Output format:
-If everything matches correctly: just write "ALL NUMBERS MATCH VERIFIED ANSWERS."
-If there is a mismatch: write "MISMATCH FOUND:" followed by exactly what doesn't match and what the correct verified number should be.`;
-
-      const crossCheck = await callAnthropic({
-        model: CHECK_MODEL,
-        maxTokens: 1000,
-        prompt: crossCheckPrompt,
-      });
-
-      if (!crossCheck.ok) {
-        crossCheckFlag = "The final number check did not finish.";
-      } else if (/MISMATCH FOUND/i.test(crossCheck.text)) {
-        crossCheckFlag = crossCheck.text;
-      }
-    }
-
+    const { text, mathCheck } = await checkNumbers(cleanOutput(genResult.text), startedAt);
     const remaining = await countGeneration(sub);
 
     const verificationType = hasFactual && hasComputational ? "both"
@@ -318,12 +299,12 @@ If there is a mismatch: write "MISMATCH FOUND:" followed by exactly what doesn't
       : "none";
 
     return res.status(200).json({
-      text: genResult.text,
+      text,
       verificationRan: hasFactual || hasComputational,
       verificationType,
       computationalPassed: hasComputational ? computationalPassed : null,
-      crossCheckFlag,
-      verificationNotes: verificationBlock,
+      mathCheck,
+      verificationNotes: teacherNotes(factualNotes, passAText),
       remaining,
       limit: sub.limit,
     });

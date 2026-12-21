@@ -57,6 +57,30 @@ const renderResult = (text) =>
     return <div key={i} style={{ fontSize: 14, color: "#444", lineHeight: 1.7, margin: "3px 0" }}>{t}</div>;
   });
 
+const MathCheck = ({ check }) => {
+  if (!check) return null;
+  if (check.status === "unfinished") {
+    return <div style={{ marginTop: 8 }}><strong>The final number check did not finish.</strong> Check the calculations before using with students.</div>;
+  }
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div>
+        Final number check: {check.checked} calculated {check.checked === 1 ? "answer" : "answers"} recalculated
+        {check.corrected > 0 ? `, ${check.corrected} corrected before you saw it` : ""}.
+        {check.unreadable > 0 ? ` ${check.unreadable} could not be checked by calculator.` : ""}
+      </div>
+      {check.wrong.length > 0 && (
+        <div style={{ marginTop: 6, color: "#b35900", background: "#fff4e5", borderRadius: 6, padding: "8px 10px" }}>
+          <strong>Fix these before using with students:</strong>
+          {check.wrong.map((w, i) => (
+            <div key={i}>"{w.quote}" should be {w.correct}</div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const CheckNotes = ({ notes }) => notes ? (
   <details style={{ marginTop: 8 }}>
     <summary style={{ cursor: "pointer", fontWeight: 700 }}>See what was checked and anything flagged</summary>
@@ -77,7 +101,7 @@ export default function App() {
   const [verificationRan, setVerificationRan] = useState(false);
   const [verificationType, setVerificationType] = useState("");
   const [computationalPassed, setComputationalPassed] = useState(null);
-  const [crossCheckFlag, setCrossCheckFlag] = useState(null);
+  const [mathCheck, setMathCheck] = useState(null);
   const [verificationNotes, setVerificationNotes] = useState("");
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
@@ -213,7 +237,7 @@ export default function App() {
       setVerificationRan(json.verificationRan);
       setVerificationType(json.verificationType || "");
       setComputationalPassed(json.computationalPassed);
-      setCrossCheckFlag(json.crossCheckFlag || null);
+      setMathCheck(json.mathCheck || null);
       setVerificationNotes(json.verificationNotes || "");
       if (json.remaining !== undefined) setRemaining(json.remaining);
       if (json.limit !== undefined) setLimit(json.limit);
@@ -236,7 +260,7 @@ export default function App() {
     setVerificationRan(false);
     setVerificationType("");
     setComputationalPassed(null);
-    setCrossCheckFlag(null);
+    setMathCheck(null);
     setVerificationNotes("");
     setIsFromLPG(false);
   };
@@ -244,7 +268,7 @@ export default function App() {
   const timingNote = loading
     ? isFromLPG
       ? "Building your activity from your verified lesson — this should be quick."
-      : "This can take up to two minutes for content-heavy lessons — it's running multiple accuracy checks behind the scenes. No need to refresh or click again."
+      : "This can take up to 3 minutes for content-heavy lessons — it's running multiple accuracy checks behind the scenes. No need to refresh or click again."
     : isFromLPG
     ? "Verification skipped — this content is already confirmed from the Lesson Plan Generator. Generation will be faster."
     : "Generation includes built-in fact and math verification, so it may take 60-120 seconds depending on lesson complexity.";
@@ -456,18 +480,18 @@ export default function App() {
             <div style={{
               background: verificationType === "trusted-source"
                 ? "rgba(27,58,107,0.3)"
-                : (computationalPassed === false || crossCheckFlag)
+                : computationalPassed === false
                 ? "rgba(255,176,102,0.12)"
                 : "rgba(255,255,255,0.04)",
               border: verificationType === "trusted-source"
                 ? "1px solid rgba(201,168,76,0.2)"
-                : (computationalPassed === false || crossCheckFlag)
+                : computationalPassed === false
                 ? "1px solid rgba(255,176,102,0.4)"
                 : "1px solid rgba(255,255,255,0.1)",
               borderRadius: 12, padding: "14px 16px", marginBottom: 16, fontSize: 12,
               color: verificationType === "trusted-source"
                 ? "rgba(255,255,255,0.6)"
-                : (computationalPassed === false || crossCheckFlag)
+                : computationalPassed === false
                 ? "#ffb066"
                 : "rgba(255,255,255,0.5)",
               lineHeight: 1.6,
@@ -479,19 +503,17 @@ export default function App() {
                 <span>No verification needed — this content had no specific factual or computational claims detected.</span>
               )}
               {verificationType !== "trusted-source" && verificationRan && computationalPassed === false && (
-                <><strong>Math could not be independently verified.</strong> The generated content uses simplified or generic examples instead of the original numbers. Review before using with students.</>
+                <><strong>The sample math could not be confirmed two ways before writing.</strong> Look over the examples before using with students.</>
               )}
-              {verificationType !== "trusted-source" && verificationRan && computationalPassed !== false && crossCheckFlag && (
-                <><strong>A number in this activity may not match its verified answer.</strong> {crossCheckFlag} Please double-check the figures above before using with students.</>
-              )}
-              {verificationType !== "trusted-source" && verificationRan && computationalPassed !== false && !crossCheckFlag && (
+              {verificationType !== "trusted-source" && verificationRan && computationalPassed !== false && (
                 <>
                   <strong style={{ color: GOLD }}>
-                    {verificationType === "both" ? "Facts and math both verified:" : verificationType === "math" ? "Math independently verified (two methods):" : "Fact-check pass run:"}
+                    {verificationType === "both" ? "Facts and math both checked:" : verificationType === "math" ? "Math checked:" : "Fact-check pass run:"}
                   </strong>{" "}
-                  {verificationType === "facts" ? "Checked by web search before writing." : "Numbers were solved two ways and compared with the finished activity."}
+                  {verificationType === "facts" ? "Checked by web search before writing." : "Numbers were solved two ways before writing."}
                 </>
               )}
+              <MathCheck check={mathCheck} />
               {verificationType !== "trusted-source" && verificationRan && <CheckNotes notes={verificationNotes} />}
             </div>
 

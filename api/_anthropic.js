@@ -57,3 +57,35 @@ export function mathPassed(passA, passB) {
   const results = passB.text.match(/result\W*(confirmed|incorrect)/gi) || [];
   return results.length > 0 && !results.some((r) => /incorrect/i.test(r));
 }
+
+// Keep only the FACTUAL or COMPUTATIONAL lines of a claim list.
+export function claimsOf(kind, list) {
+  return list.split('\n').filter((l) => new RegExp('^\\W*' + kind + ':', 'i').test(l)).join('\n') || list;
+}
+
+// The fact checker sometimes thinks out loud before its report. Keep the report.
+export function factReport(text) {
+  const at = text.lastIndexOf('SUMMARY:');
+  return (at >= 0 ? text.slice(at) : text).replace(/\*\*/g, '').trim();
+}
+
+// Remove markdown and the writer's closing remarks about its own work.
+export function cleanOutput(text) {
+  return text
+    .replace(/\n[^\n]*COMPLETION CONFIRMATION[\s\S]*$/i, '')
+    .replace(/^\s*[-*_]{3,}\s*$/gm, '')
+    .replace(/\*\*|`/g, '')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+// Short version of the checks for the teacher: flagged facts, then problems and answers.
+export function teacherNotes(facts, solved) {
+  const parts = [];
+  if (facts) parts.push('FACTS\n' + facts.replace(/^SUMMARY:\s*/, ''));
+  const math = (solved || '').replace(/\*\*/g, '').split('\n').filter((l) => /^\s*(problem|answer):/i.test(l))
+    .map((l) => l.trim() + (/^\s*answer/i.test(l) ? '\n' : '')).join('\n').trim();
+  if (math) parts.push('MATH SOLVED BEFORE WRITING\n' + math);
+  return parts.join('\n\n');
+}
