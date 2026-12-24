@@ -21,7 +21,7 @@
 
 import { loadSubscriber, limitMessage, countGeneration } from './_subscriber.js';
 import { callAnthropic, mathPassed, CHECK_MODEL, WRITE_MODEL, CHECK_FAILED, WRITE_FAILED, claimsOf, factReport, cleanOutput, teacherNotes } from './_anthropic.js';
-import { checkNumbers } from './_mathcheck.js';
+import { finishText } from './_review.js';
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -106,7 +106,7 @@ ${outputFormat}`;
 
       if (!genResult.ok) return res.status(502).json({ error: { message: WRITE_FAILED } });
 
-      const { text, mathCheck } = await checkNumbers(cleanOutput(genResult.text), startedAt);
+      const { text, mathCheck, readNote } = await finishText(cleanOutput(genResult.text), startedAt);
       const remaining = await countGeneration(sub);
 
       return res.status(200).json({
@@ -115,7 +115,7 @@ ${outputFormat}`;
         verificationType: "trusted-source",
         computationalPassed: null,
         mathCheck,
-        verificationNotes: "Content sourced from the Lesson Plan Generator — verification was already completed when this lesson was originally generated.",
+        verificationNotes: readNote + "\n\nContent sourced from the Lesson Plan Generator. It was already verified when that lesson was generated.",
         remaining,
         limit: sub.limit,
       });
@@ -290,7 +290,7 @@ ${outputFormat}`;
 
     if (!genResult.ok) return res.status(502).json({ error: { message: WRITE_FAILED } });
 
-    const { text, mathCheck } = await checkNumbers(cleanOutput(genResult.text), startedAt);
+    const { text, mathCheck, readNote } = await finishText(cleanOutput(genResult.text), startedAt);
     const remaining = await countGeneration(sub);
 
     const verificationType = hasFactual && hasComputational ? "both"
@@ -304,7 +304,7 @@ ${outputFormat}`;
       verificationType,
       computationalPassed: hasComputational ? computationalPassed : null,
       mathCheck,
-      verificationNotes: teacherNotes(factualNotes, passAText),
+      verificationNotes: [readNote, teacherNotes(factualNotes, passAText)].filter(Boolean).join('\n\n'),
       remaining,
       limit: sub.limit,
     });

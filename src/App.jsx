@@ -518,7 +518,7 @@ export default function App() {
                 </>
               )}
               <MathCheck check={mathCheck} />
-              {verificationType !== "trusted-source" && verificationRan && <CheckNotes notes={verificationNotes} />}
+              <CheckNotes notes={verificationNotes} />
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
