@@ -14,8 +14,26 @@ const FUNCS = {
   sin: Math.sin, cos: Math.cos, tan: Math.tan,
 };
 
+// Pays off a balance month by month, with a smaller last payment.
+// cents = round each month's interest to the cent, as a card statement does.
+function payOff([balance, ratePercent, payment], cents) {
+  let left = balance;
+  let total = 0;
+  let last = 0;
+  for (let months = 1; months <= 1200; months++) {
+    const interest = (left * ratePercent) / 100;
+    left += cents ? Math.round(interest * 100) / 100 : interest;
+    last = Math.min(payment, left);
+    total += last;
+    left -= last;
+    if (left < 0.005) return { total, months, last };
+  }
+  throw new Error('never paid off');
+}
+const LOANS = { loantotal: 'total', loanmonths: 'months', loanlast: 'last' };
+
 // Small arithmetic parser. Never uses eval, since the input comes from the AI.
-export function calc(input) {
+export function calc(input, cents = false) {
   const tokens = String(input).replace(/\*\*/g, '^').replace(/[×·]/g, '*').replace(/÷/g, '/').replace(/−/g, '-')
     .match(/\d+\.?\d*(?:e[+-]?\d+)?|\.\d+|[a-z]+\d*|[-+*/^()]|\S/gi) || [];
   let i = 0;
@@ -38,6 +56,11 @@ export function calc(input) {
     if (t === 'pi') return Math.PI;
     if (t === 'e') return Math.E;
     if (Object.hasOwn(FUNCS, t || '')) { need('('); const v = sum(); need(')'); return FUNCS[t](v); }
+    if (Object.hasOwn(LOANS, t || '')) {
+      need('('); const args = [sum()]; need(','); args.push(sum()); need(','); args.push(sum()); need(')');
+      if (args[0] <= 0 || args[1] < 0 || args[2] <= 0) throw new Error('bad loan');
+      return payOff(args, cents)[LOANS[t]];
+    }
     throw new Error('unexpected ' + t);
   };
   const v = sum();
@@ -62,10 +85,14 @@ export function compare(item) {
   if (!Number.isFinite(stated) || String(item.stated).trim() === '') throw new Error('no stated number');
   const value = calc(item.expr);
   const d = decimals(item.stated);
-  // One unit in the last printed place covers normal rounding.
-  const allowed = item.estimate ? Math.max(Math.abs(value) * 0.05, 10 ** -d) : 1.001 * 10 ** -d;
+  // One unit in the last printed place covers normal rounding. A whole-number
+  // answer to a problem that comes out whole has nothing to round, so it must match.
+  const whole = d === 0 && Math.abs(value - Math.round(value)) < 1e-9 * Math.max(1, Math.abs(value));
+  const allowed = item.estimate ? Math.max(Math.abs(value) * 0.05, 10 ** -d) : whole ? 1e-6 * Math.max(1, Math.abs(value)) : 1.001 * 10 ** -d;
   const correct = value.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
-  return { ok: Math.abs(value - stated) <= allowed + 1e-9, correct };
+  const near = (v) => Math.abs(v - stated) <= allowed + 1e-9;
+  // A loan worked out with or without rounding each month to the cent is right either way.
+  return { ok: near(value) || (/loan/.test(item.expr) && near(calc(item.expr, true))), correct };
 }
 
 function readJson(text) {
@@ -97,6 +124,8 @@ A question is not a claim. Skip "Which is better, A or B?" and anything else tha
 Rules for expr, left and right:
 - Work it out from the original numbers in that problem. Never copy a rounded intermediate value or the stated answer.
 - Use only numbers, + - * / ^ ( ) and sqrt, abs, ln, log10, exp, sin, cos, tan (radians), pi. No variables, commas, units, or percent signs.
+- For a balance paid off with equal monthly payments and a smaller last one, never multiply the payment by a number of months. Use loantotal(balance, monthly rate as a percent, payment) for the total paid, loanmonths(...) for the number of payments and loanlast(...) for the last payment, with the same three values. Interest paid is loantotal(...) minus the balance. Example: $900 at 18% APR paid $40 a month is loantotal(900, 18/12, 40). These are the only places a comma is allowed.
+- If the payment changes from month to month, or you cannot write the calculation with these rules, set expr to "none".
 - If a percent is stated, make expr give the percent number, for example 100*(3/8).
 - Set estimate to true only when the material calls that number a rough estimate, for example a Rule of 72 estimate.
 - Do not calculate the result yourself and do not comment on whether it is right.
