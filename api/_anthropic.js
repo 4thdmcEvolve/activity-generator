@@ -3,19 +3,34 @@
 //
 // Same file in Lesson Plan, Activity and Assignment Generator.
 // To change models without a code edit, set CHECK_MODEL or WRITE_MODEL in Vercel.
+// CHECK_EFFORT (low, medium or high) sets how long the checking model thinks.
+// Higher is more careful but slower, and the whole request has 300 seconds.
 
-export const CHECK_MODEL = process.env.CHECK_MODEL || 'claude-sonnet-4-6';
-export const WRITE_MODEL = process.env.WRITE_MODEL || 'claude-haiku-4-5-20251001';
+export const CHECK_MODEL = process.env.CHECK_MODEL || 'claude-sonnet-5-6';
+export const WRITE_MODEL = process.env.WRITE_MODEL || 'claude-haiku-5-5';
+
+// If a newer model rejects a request, the older one finishes the job.
+const BACKUP = { 'claude-sonnet-5-6': 'claude-sonnet-4-6', 'claude-haiku-5-5': 'claude-haiku-4-5-20251001' };
+
+function buildBody({ model, maxTokens, prompt, useWebSearch }) {
+  const body = { model, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] };
+  // Version 5 and later models think first, and that thinking counts toward max_tokens.
+  if (/^claude-[a-z]+-[5-9]/.test(model)) {
+    body.max_tokens = Math.ceil(maxTokens * 1.3) + 8000;
+    body.thinking = { type: 'adaptive' };
+    body.output_config = { effort: model === CHECK_MODEL ? process.env.CHECK_EFFORT || 'low' : 'medium' };
+  }
+  if (useWebSearch) {
+    body.tools = [{ type: 'web_search_20250305', name: 'web_search', max_uses: 8 }];
+  }
+  return body;
+}
 
 export const CHECK_FAILED = 'The accuracy check could not finish, so nothing was created and this did not count against your monthly total. Please try again in a minute.';
 export const WRITE_FAILED = 'This one did not finish writing, so it did not count against your monthly total. Please try again.';
 
 // ok is true only for a complete, non-empty answer. A cut-off answer is not ok.
 export async function callAnthropic({ model, maxTokens, prompt, useWebSearch }) {
-  const body = { model, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] };
-  if (useWebSearch) {
-    body.tools = [{ type: 'web_search_20250305', name: 'web_search', max_uses: 8 }];
-  }
   for (let attempt = 0; ; attempt++) {
     let status = 0;
     let data = null;
@@ -27,7 +42,7 @@ export async function callAnthropic({ model, maxTokens, prompt, useWebSearch }) 
           'x-api-key': process.env.ANTHROPIC_API_KEY,
           'anthropic-version': '2023-06-01',
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify(buildBody({ model, maxTokens, prompt, useWebSearch })),
       });
       status = response.status;
       data = await response.json();
@@ -41,6 +56,9 @@ export async function callAnthropic({ model, maxTokens, prompt, useWebSearch }) 
         continue;
       }
       console.error('Anthropic call failed:', model, status, data.error.type, data.error.message);
+      if ((status === 400 || status === 404) && BACKUP[model]) {
+        return callAnthropic({ model: BACKUP[model], maxTokens, prompt, useWebSearch });
+      }
       return { ok: false, text: '' };
     }
     const text = (data?.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
